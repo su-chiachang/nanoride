@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>懸脊速降</title>
+<meta name="claude:search" content="First-person downhill mountain bike game in 3D. The player rides a two-kilometre course along a grass ridge above a gothic town: steering, hopping logs, choosing sides at boulders, crossing plank bridges and landing 360 spins off six kickers while chasing a rider in red. City streets arch overhead. Realistic grass, mud, limestone and cheering crowds. Also: MTB, freeride, bike racing, time trial. Interface in Traditional Chinese.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:#7fb0dc;color:#fff;font:16px/1.5 "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+body{user-select:none;-webkit-user-select:none;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#hud{position:fixed;inset:0;pointer-events:none;text-shadow:0 1px 6px #06240fb0;font-variant-numeric:tabular-nums}
+#top{position:absolute;left:16px;right:16px;top:12px;display:grid;grid-template-columns:1fr auto;align-items:end;row-gap:2px;padding-right:156px}
+#kmh{font-size:44px;line-height:1;font-weight:900;font-style:italic}#kmh small{font-size:15px;font-style:normal;font-weight:600;margin-left:4px}
+#sec{grid-column:1/-1;font-size:15px;font-weight:700}
+#row{position:absolute;left:16px;right:16px;top:84px;display:flex;justify-content:space-between;font-size:15px;font-weight:600}
+#bar{position:absolute;left:16px;right:16px;top:110px;height:4px;border-radius:2px;background:#ffffff66}
+#bar i{position:absolute;top:-3px;width:2px;height:10px;background:#fff}#bar b{position:absolute;inset:0;border-radius:2px;background:#ff5a2b;transform-origin:0 0}
+#call{position:absolute;top:130px;left:50%;transform:translateX(-50%);padding:7px 16px;border-radius:20px;background:#0c1a22c8;font-weight:700;white-space:nowrap;text-shadow:none}
+#call.now{background:#ff5a2b}#call:empty{display:none}
+#pop{position:absolute;left:0;right:0;top:27%;text-align:center;font-size:44px;font-weight:900;line-height:1.1;opacity:0;transition:opacity .35s}
+#pop.on{opacity:1;transition:none}
+#panel{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:flex-start;align-items:center;text-align:center;padding:max(9vh,28px) 20px 20px;background:linear-gradient(#0b3a63b0,#0b3a6300 62%);text-shadow:0 2px 12px #04203a90}
+#panel[hidden]{display:none}
+h1{font-size:clamp(44px,11vw,84px);line-height:1.05;font-weight:900;letter-spacing:.04em}
+#msg{margin:12px 0 22px;max-width:30em;font-size:17px;white-space:pre-line}
+button{font:inherit;color:inherit;cursor:pointer;border:0}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+#go{background:#d8202c;font-size:20px;font-weight:800;padding:13px 40px;border-radius:6px;text-shadow:none;box-shadow:0 6px 24px #04203a70}
+#go:hover{background:#ee303c}#go:disabled{background:#51606c;cursor:default}
+#tools{position:fixed;right:12px;top:12px;display:flex;gap:8px}
+#tools button,#pads button{height:44px;min-width:44px;padding:0 12px;border-radius:22px;background:#0c1a22a8;font-size:14px;font-weight:600}
+#pads{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));display:none;gap:12px}#pads button{height:68px;width:68px;border-radius:34px;font-size:16px;touch-action:none}#pads .on{background:#ff5a2b}
+@media(pointer:coarse){#pads.live{display:flex}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="hud" hidden><div id="top"><div id="kmh"><span>0</span><small>km/h</small></div><div id="sec"></div></div><div id="row"><span id="clock"></span><span id="pts"></span><span id="left"></span></div><div id="bar"><b></b></div><div id="call"></div><div id="pop" role="status"></div></div>
+<div id="panel"><h1>懸脊速降</h1><p id="msg">← → 轉向，騰空時按住就會轉體，放開回正。
+空白鍵跳過木頭，在坡頂跳會飛得更高。↓ 煞車。
+觸控：按住畫面左半或右半轉向，右下角是煞車和跳。</p><button id="go" disabled>載入中…</button></div>
+<div id="tools"><button id="snd" aria-pressed="true">聲音：開</button><button id="hold" hidden>暫停</button></div>
+<div id="pads"><button id="padB">煞車</button><button id="padJ">跳</button></div>
+<script type="module">
+import { create, step, autopilot, score, cx, hill, base, height, noise, smooth, clamp, SECTIONS, CALLS, FINISH, TAU } from './sim.js';
+import { createWorld, HAZE } from './world.js';
+const $ = id => document.getElementById(id);
+const fail = text => { $('msg').textContent = text; $('go').textContent = '無法開始'; };
+let THREE, mergeGeometries;
+try {
+  THREE = await import('three');
+  ({ mergeGeometries } = await import('three/addons/utils/BufferGeometryUtils.js'));
+} catch { fail('3D 元件載入失敗，請檢查網路後重新整理。'); throw new Error('three.js did not load'); }
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); }
+catch (e) { fail('這個瀏覽器無法使用 WebGL，請開啟硬體加速或換一個瀏覽器。'); throw e; }
+
+const calm = matchMedia('(prefers-reduced-motion: reduce)'), low = matchMedia('(pointer: coarse)').matches; // phones get fewer houses and less grass
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true; renderer.autoClear = false;
+document.body.prepend(renderer.domElement);
+
+const SUN = V(.8, .5, -.12).normalize();
+const scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(new THREE.Color(...HAZE), .0004);
+const cam = new THREE.PerspectiveCamera(75, 1, .1, 9000); cam.rotation.order = 'YXZ';
+scene.add(new THREE.HemisphereLight(0xb5d6ff, 0x4d6a2a, .55));
+const sun = new THREE.DirectionalLight(0xffe2ae, 4.4); sun.castShadow = true;
+sun.shadow.mapSize.set(low ? 1024 : 2048, low ? 1024 : 2048); sun.shadow.bias = -.0006; sun.shadow.normalBias = .25;
+Object.assign(sun.shadow.camera, { left: -130, right: 130, top: 130, bottom: -130, near: 1, far: 520 });
+scene.add(sun, sun.target);
+let world;
+try { world = await createWorld(THREE, mergeGeometries, renderer, scene, low); }
+catch (e) { fail('場景載入失敗，請重新整理再試一次。'); throw e; }
+const { stream } = world, { paint, at, rod, ball, box, mat } = world.kit;
+
+// ---------- the red rider ----------
+const wheel = (z, r = .35) => [paint(new THREE.TorusGeometry(r, .035, 8, 28).rotateY(Math.PI / 2).translate(0, r, z), 0x15161a), paint(new THREE.TorusGeometry(r - .045, .012, 5, 24).rotateY(Math.PI / 2).translate(0, r, z), 0x8a8f98), ...[0, 1, 2, 3].map(k => rod([0, r - Math.cos(k * .785) * r * .9, z - Math.sin(k * .785) * r * .9], [0, r + Math.cos(k * .785) * r * .9, z + Math.sin(k * .785) * r * .9], .005, .005, 0xa0a5ad, 4))];
+const SKIN = 0xb97a56, SHORT = 0x14161d, RED = 0xc4141f, FRAME = 0x1d2a33;
+const rider = new THREE.Mesh(mergeGeometries([...wheel(-.6), ...wheel(.58),
+  rod([0, .35, .58], [0, .42, .08], .02, .02, FRAME), rod([0, .42, .08], [0, .85, .2], .02, .02, FRAME), rod([0, .8, .18], [0, .88, -.38], .022, .026, FRAME), rod([0, .42, .08], [0, .82, -.4], .026, .03, FRAME), rod([0, .35, -.6], [0, 1, -.36], .022, .026, FRAME), rod([-.38, 1.03, -.34], [.38, 1.03, -.34], .016, .016, 0x111111), at(box(.12, .05, .26), 0x111111, 0, .9, .24),
+  ...[-1, 1].flatMap(k => [rod([k * .1, 1.02, .3], [k * .17, .74, -.02], .1, .075, SHORT), rod([k * .17, .74, -.02], [k * .13, .38, .14], .062, .042, SKIN), at(box(.09, .07, .24), 0xe8e8e8, k * .13, .34, .08), rod([k * .2, 1.5, -.06], [k * .36, 1.24, -.14], .062, .05, RED), rod([k * .36, 1.24, -.14], [k * .34, 1.05, -.33], .045, .035, SKIN), ball([k * .34, 1.05, -.34], .045, SKIN)]),
+  rod([0, 1.03, .3], [0, 1.52, -.05], .17, .2, RED, 14), ball([0, 1.52, -.05], .2, RED, 1.1, .7, .8), ball([0, 1.05, .3], .18, SHORT), ball([0, 1.74, -.17], .11, SKIN), ball([0, 1.79, -.16], .145, 0x15161a, .9, .8, 1.2)]), mat({ roughness: .65 }));
+rider.castShadow = true; rider.rotation.order = 'YXZ'; scene.add(rider);
+const self = new THREE.Mesh(rider.geometry, new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false })); self.castShadow = true; self.rotation.order = 'YXZ'; scene.add(self); // unseen, but it throws your shadow on the trail
+
+// ---------- cockpit: drawn after the blur, in its own scene, so the hands stay sharp ----------
+const pit = new THREE.Scene(), pitCam = new THREE.PerspectiveCamera(58, 1, .05, 20), pitSun = new THREE.DirectionalLight(0xffe6b8, 3.6), pitSky = new THREE.HemisphereLight(0xb5d6ff, 0x4d6a2a, 1.5);
+pitSun.position.copy(SUN); pit.add(pitSun, pitSky);
+const bike = new THREE.Group(), front = new THREE.Group(); pit.add(bike); bike.add(front);
+{
+  const k = 0x2a2c31, metal = [], skin = [];
+  metal.push(rod([-.2, .025, .015], [.2, .025, .015], .0155, .0155, k, 16), rod([0, -.03, .05], [0, .03, .0], .024, .022, k, 16), rod([0, .01, .06], [0, -.34, -.02], .021, .024, k, 14), at(new THREE.CylinderGeometry(.02, .02, .012, 16), 0x55585f, 0, .035, .012),
+    at(box(.05, .045, .035), 0x2a2c31, 0, .025, .012), ball([-.085, .045, .012], .02, 0x222429), ball([-.085, .052, .024], .012, 0x77808c));
+  for (const x of [-1, 1]) {
+    metal.push(rod([x * .2, .025, .015], [x * .3, .045, .03], .0155, .012, k, 14), rod([x * .3, .045, .03], [x * .4, .05, .05], .012, .012, k, 12), rod([x * .29, .044, .029], [x * .425, .052, .056], .0175, .0175, 0x0d0d0f, 14), at(box(.055, .026, .034), 0x24262b, x * .235, .032, 0), at(box(.03, .02, .05), 0x2f3238, x * .265, .03, -.02),
+      rod([x * .25, .03, -.02], [x * .29, .028, -.062], .006, .006, 0x33363c, 8), rod([x * .29, .028, -.062], [x * .37, .03, -.05], .006, .005, 0x33363c, 8), rod([x * .055, -.12, -.02], [x * .06, -.62, -.16], .021, .019, 0x23262c, 14), at(new THREE.CylinderGeometry(.027, .027, .035, 14), 0x1d6fd0, x * .056, -.1, .0));
+    const cable = new THREE.CatmullRomCurve3([V(x * .24, .035, -.03), V(x * .15, .085, -.09), V(x * .04, .05, -.11), V(-x * .02, -.12, -.06)]);
+    metal.push(paint(new THREE.TubeGeometry(cable, 20, .0034, 6), 0x0c0c0e));
+    skin.push(ball([x * .362, .068, .062], .04, SKIN, 1.08, .62, 1), rod([x * .385, .062, .085], [x * .46, -.02, .24], .031, .041, SKIN, 16), rod([x * .46, -.02, .24], [x * .62, -.2, .55], .041, .06, SKIN, 16));
+    for (let f = 0; f < 4; f++) { const X = x * (.325 + f * .023), q = f * .004; skin.push(rod([X, .078, .048], [X, .07, .012], .0125, .0118, SKIN, 10), ball([X, .07, .012], .0122, 0xc58460), rod([X, .07, .012], [X, .036, .006 + q], .0118, .0105, SKIN, 10), ball([X, .036, .006 + q], .0105, 0xc58460), ball([X, .08, .048], .0135, 0xc58460)); }
+    skin.push(rod([x * .335, .06, .075], [x * .3, .045, .055], .0145, .0115, SKIN, 10), ball([x * .3, .045, .055], .0118, 0xc58460));
+  }
+  const tyre = new THREE.TorusGeometry(.33, .03, 12, 60).rotateY(Math.PI / 2).translate(0, -.42, -.32), knobs = [];
+  for (let i = 0; i < 40; i++) { const a = i / 40 * TAU; for (const x of [-.014, .014]) knobs.push(at(box(.014, .012, .022), 0x34363a, x, -.42 + Math.cos(a) * .358, -.32 - Math.sin(a) * .358, -a)); }
+  front.add(new THREE.Mesh(mergeGeometries(metal), mat({ roughness: .42, metalness: .25 })), new THREE.Mesh(mergeGeometries(skin), mat({ roughness: .6 })), new THREE.Mesh(paint(tyre, 0x1b1c1f), mat()));
+  const tread = new THREE.Mesh(mergeGeometries(knobs).translate(0, .42, .32), mat()); tread.position.set(0, -.42, -.32); front.add(tread); front.tread = tread;
+}
+
+// ---------- radial speed blur and grade ----------
+const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
+const post = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { t: { value: rt.texture }, k: { value: 0 }, c: { value: new THREE.Vector2(.5, .5) } },
+  vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader: `varying vec2 u;uniform sampler2D t;uniform float k;uniform vec2 c;
+  void main(){vec2 d=u-c;float low=smoothstep(.12,-.35,d.y);float a=k*smoothstep(.12,.75,length(d))*(.35+low);
+  float j=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);vec3 s=vec3(0.);
+  for(int i=0;i<14;i++)s+=texture2D(t,u-d*a*(float(i)+j)/14.).rgb;s/=14.;
+  float l=dot(s,vec3(.21,.72,.07));s=mix(vec3(l),s,1.05)*(1.-.32*dot(u-.5,u-.5));
+  gl_FragColor=vec4(s,1.);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+  }` });
+const quad = new THREE.Scene(); quad.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), post)); quad.children[0].frustumCulled = false;
+const flat = new THREE.Camera();
+let ratio = Math.min(devicePixelRatio, 1.5);
+function resize() {
+  const w = innerWidth, h = innerHeight; if (!w || !h) return;
+  renderer.setPixelRatio(ratio); renderer.setSize(w, h, false); rt.setSize(w * ratio, h * ratio);
+  cam.aspect = pitCam.aspect = w / h;
+  pitCam.fov = clamp(2 * Math.atan(.5 / (w / h)) * 180 / Math.PI, 50, 74); pitCam.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+// ---------- sound ----------
+let ac, wind, tyreHum, crowd, soundOn = true;
+function startSound() {
+  if (ac) { ac.resume().catch(() => {}); return; }
+  try {
+    ac = new AudioContext(); const buf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const loop = (type, f, q) => { const n = ac.createBufferSource(), b = ac.createBiquadFilter(), g = ac.createGain(); n.buffer = buf; n.loop = true; b.type = type; b.frequency.value = f; b.Q.value = q; g.gain.value = 0; n.connect(b).connect(g).connect(ac.destination); n.start(); return { b, g }; };
+    wind = loop('bandpass', 500, .6); tyreHum = loop('lowpass', 180, 1); crowd = loop('bandpass', 950, 1.4);
+  } catch { ac = null; }
+}
+function blip(f0, f1, dur, vol, type = 'sine') {
+  if (!ac || !soundOn) return; const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime;
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + dur); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + dur);
+}
+$('snd').onclick = e => { soundOn = !soundOn; e.currentTarget.textContent = '聲音：' + (soundOn ? '開' : '關'); e.currentTarget.setAttribute('aria-pressed', soundOn); if (soundOn) startSound(); };
+
+// ---------- input ----------
+const keys = new Set(), touches = new Map();
+const NAMES = { ArrowLeft: 'l', KeyA: 'l', ArrowRight: 'r', KeyD: 'r', ArrowDown: 'b', KeyS: 'b', Space: 'j', ArrowUp: 'j', KeyW: 'j' };
+addEventListener('keydown', e => { if (e.code === 'KeyP' || e.code === 'Escape') { if (!e.repeat) pause(!paused); return; }
+  if (NAMES[e.code] && mode === 'play' && !paused) { keys.add(NAMES[e.code]); e.preventDefault(); } if (e.code === 'KeyR' && mode === 'play') start(); });
+addEventListener('keyup', e => keys.delete(NAMES[e.code]));
+addEventListener('blur', () => { keys.clear(); touches.clear(); });
+renderer.domElement.addEventListener('pointerdown', e => touches.set(e.pointerId, e.clientX < innerWidth / 2 ? 'l' : 'r'));
+for (const k of ['pointerup', 'pointercancel']) addEventListener(k, e => { touches.delete(e.pointerId); for (const id of ['padB', 'padJ']) $(id).classList.toggle('on', [...touches.values()].includes(id === 'padB' ? 'b' : 'j')); });
+for (const [id, k] of [['padB', 'b'], ['padJ', 'j']]) $(id).addEventListener('pointerdown', e => { touches.set(e.pointerId, k); $(id).classList.add('on'); });
+function input() { const t = new Set([...keys, ...touches.values()]); const l = t.has('l'), r = t.has('r'); return { steer: r - l, brake: t.has('b') || (l && r), hop: t.has('j') }; }
+
+// ---------- game ----------
+let mode = 'demo', paused = false, p, foe, best = 0, bestTime = 0, section = 0, overAt = 0, look = { pitch: -.1, yaw: 0, y: 0 }, now = 0, popTimer;
+try { best = +localStorage.getItem('nanoride-best') || 0; bestTime = +localStorage.getItem('nanoride-time') || 0; } catch { }
+window.claude?.hot?.snapshot(() => ({ best, bestTime }));
+window.claude?.hot?.ready?.(d => { best = Math.max(best, d?.best || 0); bestTime ||= d?.bestTime || 0; });
+function reset(s = 0) { p = create(s); foe = Object.assign(create(s + 22), { v: p.v, ghost: true }); section = 0; look = { pitch: -.15, yaw: p.a, y: p.y }; stream(s, true); }
+function pop(text) { $('pop').textContent = text; $('pop').classList.add('on'); clearTimeout(popTimer); popTimer = setTimeout(() => $('pop').classList.remove('on'), 1100); }
+const clock = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+$('bar').insertAdjacentHTML('beforeend', SECTIONS.slice(1).map(([s]) => `<i style="left:${s / FINISH * 100}%"></i>`).join(''));
+function riding(on) { $('panel').hidden = on; $('hud').hidden = !on; $('hold').hidden = !on; $('pads').classList.toggle('live', on); }
+function start() { startSound(); mode = 'play'; paused = false; keys.clear(); reset(); riding(true); $('pop').classList.remove('on'); $('go').blur(); }
+function pause(on) {
+  if (mode !== 'play' || p.over || on === paused) return;
+  paused = on; keys.clear(); touches.clear(); riding(!on);
+  if (on) { $('panel').querySelector('h1').textContent = '暫停'; $('msg').textContent = `${clock(p.t)}，還有 ${Math.ceil(FINISH - p.s)} 公尺`; $('go').textContent = '繼續'; $('go').focus(); } else $('go').blur();
+}
+$('go').onclick = () => paused ? pause(false) : start();
+$('hold').onclick = () => pause(true);
+document.addEventListener('visibilitychange', () => document.hidden && pause(true));
+const ENDS = { fall: ['墜崖', ''], crash: ['摔車', '落地前要放開方向，讓車頭回正。'], crowd: ['摔車', '衝進加油的人群了，起跳前貼著泥路走。'], rock: ['撞上巨石', '看到「左右擇一」就早點選一邊。'], finish: ['完賽', ''] };
+function finish() {
+  mode = 'done'; const pts = score(p), record = pts > best, done = p.over === 'finish', fast = done && (!bestTime || p.t < bestTime);
+  if (record) best = pts; if (fast) bestTime = p.t;
+  try { localStorage.setItem('nanoride-best', best); if (bestTime) localStorage.setItem('nanoride-time', bestTime); } catch { }
+  const [title, tip] = ENDS[p.over]; $('panel').querySelector('h1').textContent = title;
+  $('msg').textContent = [done && `${clock(p.t)}${fast ? '，最快紀錄' : `，最快 ${clock(bestTime)}`}`, `${pts.toLocaleString()} 分${record ? '，新紀錄' : `，最佳 ${best.toLocaleString()} 分`}`, `${done ? '' : `騎到${SECTIONS[section][1]}，${Math.floor(p.s)} 公尺，`}轉體 ${p.tricks} 圈`, tip].filter(Boolean).join('\n');
+  $('go').textContent = '再騎一次'; riding(false); $('go').focus();
+}
+const cityY = () => -.09 * p.s - 10 * p.s / 320 - 205; // sinks with the course, so the drop always looks the same
+function advance(dt) {
+  now += dt;
+  if (p.over !== 'fall' || p.y > cityY() + 70) step(p, mode === 'demo' ? autopilot(p) : mode === 'play' ? input() : { steer: 0 }, dt);
+  step(foe, autopilot(foe), dt);
+  if (!foe.air) foe.v = Math.max(6, foe.v + ((p.s + 23 + 4 * Math.sin(now * .4) - foe.s) * .5 + (p.over ? 0 : p.v - foe.v) * 1.2) * dt);
+  if (foe.over) foe = Object.assign(create(p.s + 24), { v: p.v, ghost: true });
+  if (mode === 'demo' && p.over) { reset(); return; }
+  if (p.event === 'land') { look.y -= .35; if (mode === 'play') { pop(p.turns ? `${p.turns * 360}° 轉體 +${p.gain}` : `騰空 +${p.gain}`); blip(110, 38, .22, .5); if (p.turns) { blip(620, 940, .16, .12, 'triangle'); } } }
+  if (p.event === 'log') { look.y -= .3; if (mode === 'play') { pop('撞上木頭，減速'); blip(140, 50, .2, .5, 'square'); } }
+  if (p.event === 'hop' && mode === 'play') blip(240, 420, .1, .08, 'triangle');
+  if (section < SECTIONS.length - 1 && p.s >= SECTIONS[section + 1][0]) { section++; if (mode === 'play' && !p.over) { pop(SECTIONS[section][1]); blip(520, 780, .14, .08, 'triangle'); } }
+  if (p.over && mode === 'play') { if (p.event) { overAt = now; p.over === 'finish' ? blip(520, 1560, .5, .2, 'triangle') : blip(160, 30, .5, .6, 'sawtooth'); } if (now - overAt > (p.over === 'finish' ? 2.4 : 1.5)) finish(); }
+}
+
+function draw(dt) {
+  const still = calm.matches, ease = (r) => 1 - Math.exp(-r * dt), rough = still || p.air ? 0 : p.v / 30;
+  const slope = p.air ? clamp(p.vy / p.v, -.7, .5) * .75 : (height(p.s + 3, p.x + Math.tan(p.a) * 3) - height(p.s - 1, p.x - Math.tan(p.a))) / 4;
+  look.pitch += (Math.atan(slope) * .85 - .25 - look.pitch) * ease(p.air ? 2.5 : 6);
+  look.yaw += (p.a + (p.over === 'fall' ? Math.sign(p.x - cx(p.s)) * 1.2 : 0) - look.yaw) * ease(p.over ? 4 : 10); // a fall turns to face the drop, not the rock
+  look.y = p.air || p.over ? p.y : look.y + (p.y - look.y) * ease(28);
+  const crash = ['crash', 'crowd', 'rock'].includes(p.over) ? Math.min(1, (now - overAt) * 2.2) : 0, spinView = still ? 0 : p.spin;
+  cam.position.set(p.x + (noise(now * 9, 1) - .5) * .05 * rough, look.y + 2 - crash * 1.1 + (noise(now * 13, 5) - .5) * .09 * rough, -p.s);
+  cam.rotation.set(look.pitch - (p.over === 'fall' ? .5 : 0) + (noise(now * 11, 9) - .5) * .012 * rough, -look.yaw - spinView, -p.lean * (p.air ? .1 : .22) + crash * 1.2);
+  cam.fov = clamp((cam.aspect < 1 ? 80 : 66) + (still ? 6 : (p.v - 16) * .7), 60, 96); cam.updateProjectionMatrix();
+
+  const roll = foe.air ? Math.sin(foe.spin / 2) * .75 : 0, tilt = foe.air ? foe.vy / foe.v * .6 : (height(foe.s + .6, foe.x) - height(foe.s - .6, foe.x)) / 1.2;
+  rider.position.set(foe.x, foe.y, -foe.s); rider.rotation.set(Math.atan(tilt), -foe.a - foe.spin, -foe.lean * .4 - roll);
+
+  self.position.set(p.x, p.y, -p.s); self.rotation.set(Math.atan(slope), -p.a - p.spin, -p.lean * .4);
+  world.update(cam, cityY(), now, still); world.spray(foe, dt);
+  sun.target.position.set(cx(p.s + 70), base(p.s + 70), -p.s - 70).round(); sun.position.copy(sun.target.position).addScaledVector(SUN, 260);
+
+  const shade = 1 - .72 * hill(p.s) * smooth((p.x - cx(p.s) + 9) / 6); pitSun.intensity += (3.6 * shade - pitSun.intensity) * ease(6); pitSky.intensity = .75 + .75 * shade;
+  const half = Math.tan(pitCam.fov * Math.PI / 360), far = Math.max(.6, .47 / (half * cam.aspect)); // far enough that both hands fit
+  bike.position.set(0, -half * far * .74 - (look.pitch + .25) * .16 + (noise(now * 15, 2) - .5) * .014 * rough + (p.air ? .035 : 0), -far);
+  bike.rotation.set(.12, still ? -p.spin : 0, -p.lean * .16 + crash * .8);
+  front.rotation.y += (-p.lean * (p.air ? .1 : .3) - front.rotation.y) * ease(10); front.rotation.x = -.05;
+  front.tread.rotation.x -= p.v / .35 * dt;
+  post.uniforms.k.value = still ? 0 : clamp((p.v - 9) / 24, 0, 1.2) * (p.air ? .1 : .24);
+
+  renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, cam);
+  renderer.setRenderTarget(null); renderer.clear(); renderer.render(quad, flat); renderer.clearDepth(); renderer.render(pit, pitCam);
+  if (wind) { const on = soundOn && mode !== 'done' && !paused ? 1 : 0, t = ac.currentTime; wind.g.gain.setTargetAtTime(on * p.v * .006, t, .1); wind.b.frequency.setTargetAtTime(250 + p.v * 26, t, .1); tyreHum.g.gain.setTargetAtTime(on * (p.air ? 0 : p.v * (.012 + .012 * world.muddy(p))), t, .04); crowd.g.gain.setTargetAtTime(on * world.cheer(p.s) * (.22 + .1 * Math.sin(now * 9) * Math.sin(now * 2.3)), t, .08); crowd.b.frequency.setTargetAtTime(900 + 250 * Math.sin(now * 3.1), t, .1); }
+  if (mode === 'play') {
+    $('kmh').firstChild.textContent = Math.round(p.v * 3.6); $('sec').textContent = SECTIONS[section][1]; $('clock').textContent = clock(p.t); $('pts').textContent = `${score(p).toLocaleString()} 分`; $('left').textContent = `${Math.max(0, Math.ceil(FINISH - p.s))} m`;
+    $('bar').firstChild.style.transform = `scaleX(${clamp(p.s / FINISH, 0, 1)})`;
+    const c = p.over ? null : CALLS.find(c => c[0] > p.s + 1 && c[0] - p.s < 65), m = c && Math.round(c[0] - p.s); $('call').textContent = c ? `${c[2]} ${c[1]}　${m} m` : ''; $('call').classList.toggle('now', !!c && m < 20);
+  }
+}
+
+let last = 0, acc = 0, slow = 0; const DT = 1 / 120;
+function frame(t) {
+  const raw = (t - last) / 1000, dt = Math.min(.05, raw); last = t;
+  slow = clamp(slow + (raw > .024 && raw < .2 ? 1 : -1), 0, 90); // a slow machine drops resolution, never frames
+  if (slow === 90 && ratio > .7) { ratio *= .8; slow = 0; resize(); }
+  if (!paused) for (acc += dt; acc >= DT; acc -= DT) advance(DT);
+  stream(p.s); draw(paused ? 0 : dt); requestAnimationFrame(frame);
+}
+reset(60);
+window.nanoride = { reset, get p() { return p; }, get foe() { return foe; }, info: renderer.info, start, jump(t) { for (let i = 0; i < t / DT; i++) advance(DT); stream(p.s, true); draw(DT); } }; // for shot.mjs
+$('go').disabled = false; $('go').textContent = '出發';
+requestAnimationFrame(t => { last = t; frame(t); });
+</script>
+</body>
+</html>
