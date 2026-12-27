@@ -2,6 +2,7 @@
 
 第一人稱單車速降網頁遊戲：2 公里、七個路段、六個跳台。
 
+- 線上玩：https://su-chiachang.github.io/nanoride/
 - 執行：`python3 -m http.server 8000`，開 http://localhost:8000 （three.js 由 jsdelivr 載入，需要網路）
 - 測試：`node test.mjs`
 - 檔案：`sim.js` 賽道形狀與物理、`world.js` 場景、`index.html` 流程／輸入／駕駛艙／聲音。三者共用 `sim.js` 的 `height()`
